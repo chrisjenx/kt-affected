@@ -6,6 +6,16 @@ selection results or the plan format.
 
 ## [Unreleased]
 
+## [0.8.0]
+
+- Selects less. A subtype inheriting an unedited member no longer stands in for it: the walk goes on
+  to the code calling the member, not to every holder of the subtype (a DI graph extending accessor
+  interfaces reached every test holding the graph). An edited class's own members keep the edge.
+- An edited test class's member names no longer widen the container gate: the test runner calls
+  them, so a test helper named like an interface member reopens no holder that only calls it.
+- On a production app's last 24 merged changes, selected test classes fell 11.7% (74,438 to 65,736),
+  and no change selected more. The public replay check loses no caught failure.
+
 ## [0.7.0]
 
 - Each group carries `directOnly`: its module is listed in `[modules] direct_only`, so only a change

@@ -950,7 +950,8 @@ pub fn symbol_closure(
     edited: bool,
 ) -> Reach {
     let (parent, flags, root) = (&v.parent, &v.flags, &v.root);
-    let mut homes: FxHashSet<u32> = seeds.iter().map(|&n| root[n as usize]).collect();
+    let seed_homes: FxHashSet<u32> = seeds.iter().map(|&n| root[n as usize]).collect();
+    let mut homes: FxHashSet<u32> = seed_homes.clone();
     for &n in seeds {
         homes.extend(v.fam(Family::ExtRecv, n).iter().map(|&t| root[t as usize]));
     }
@@ -1277,6 +1278,19 @@ pub fn symbol_closure(
         }
         if sn == 1 && dispatch_entry.contains(&n) {
             refs.clear();
+        }
+        // A subtype inheriting an unedited member does not run it; the code calling the member
+        // does, and refers to it already. Following the subtype instead reaches every holder of it
+        // (a DI graph extending an accessor interface reaches every test holding the graph). An
+        // edited class's members keep the edge: its inheritors see the contract change.
+        let container = parent[ni];
+        if container >= 0 && !seed_homes.contains(&root[ni]) && !v.implicit.contains(&v.name[ni]) {
+            let c = container as u32;
+            refs.retain(|&r| {
+                !(r != c
+                    && is_type(r)
+                    && ups.entry(r).or_insert_with(|| v.supertypes(r)).contains(&c))
+            });
         }
         let routed = v.fam(Family::KoinRouted, n);
         if !routed.is_empty() && !(edited && seeds.contains(&n)) {

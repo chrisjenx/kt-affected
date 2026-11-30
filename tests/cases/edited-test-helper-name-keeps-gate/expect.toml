@@ -1,0 +1,3 @@
+why = "A test class edited alongside the code has a helper named like an interface member it does not call: the runner calls test members, so the name admits no holder that only calls that member."
+must = ["demo.HelperTest@:app:test"]
+never = ["demo.CountTest"]

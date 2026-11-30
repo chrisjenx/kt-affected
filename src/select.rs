@@ -1213,7 +1213,8 @@ pub fn select(inp: &Inputs) -> Result<Plan, String> {
         }
         let mut reached = seeds::symbol_closure(&v, &routes, &node_seeds, true, true);
         // The gate admits callers of any member of an edited class that runs the edit: grow those
-        // names until the closure stops adding any (bounded; past it the walk runs ungated).
+        // names until the closure stops adding any (bounded; past it the walk runs ungated). An
+        // edited test class's members are called by the runner, never by name, so they add none.
         if routes.gate.is_some() {
             let seed_roots: FxHashSet<u32> =
                 node_seeds.iter().map(|&n| v.root[n as usize]).collect();
@@ -1223,7 +1224,10 @@ pub fn select(inp: &Inputs) -> Result<Plan, String> {
                     .runs
                     .iter()
                     .filter(|&&n| {
-                        v.parent[n as usize] >= 0 && seed_roots.contains(&v.root[n as usize])
+                        let r = v.root[n as usize];
+                        v.parent[n as usize] >= 0
+                            && seed_roots.contains(&r)
+                            && !v.test_class.contains_key(&r)
                     })
                     .map(|&n| v.name[n as usize])
                     .collect();
@@ -1931,6 +1935,77 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(picked(&f.select(&wide)).get(":lib:test"), Some(&all));
+    }
+
+    /// An edited test class's member names join no gate: the runner calls them, not a holder, so a
+    /// test helper named like an interface member reopens no holder that only calls that member.
+    #[test]
+    fn an_edited_test_helpers_name_keeps_the_gate_closed() {
+        let helper = |body: &str| {
+            format!(
+                "package x\n\nimport kotlin.test.Test\n\nclass HelperTest {{\n    private fun insert(): Int = RepoImpl().announce()\n\n    @Test\n    fun t() {{\n        {body}\n    }}\n}}\n"
+            )
+        };
+        let insert_test = test_class(
+            "x",
+            "InsertTest",
+            "val r: Repo = RepoImpl()\n        r.insert()",
+        );
+        let f = Fixture::new(
+            "gate-test-names",
+            &[
+                ("settings.gradle.kts", SETTINGS),
+                ("lib/build.gradle.kts", JVM_LIB),
+                ("lib/src/main/kotlin/x/Repo.kt", REPO_API),
+                ("lib/src/main/kotlin/x/RepoImpl.kt", REPO_IMPL),
+                ("lib/src/test/kotlin/x/InsertTest.kt", &insert_test),
+                ("lib/src/test/kotlin/x/HelperTest.kt", &helper("insert()")),
+            ],
+        );
+        f.write("lib/src/main/kotlin/x/RepoImpl.kt", REPO_IMPL_EDITED);
+        f.write(
+            "lib/src/test/kotlin/x/HelperTest.kt",
+            &helper("insert() + 1"),
+        );
+        assert_eq!(
+            picked(&f.select(&Config::default())).get(":lib:test"),
+            Some(&["x.HelperTest".to_string()].into_iter().collect())
+        );
+    }
+
+    /// A subtype inheriting an unedited member that reaches the edit hands it only to callers of
+    /// that member, not to every holder of the subtype (a DI graph extending accessor interfaces).
+    /// Ungated, as a construction change or a DI dispatch round walks.
+    #[test]
+    fn an_inherited_member_reaches_its_callers_not_every_holder_of_the_subtype() {
+        let f = Fixture::new(
+            "inherit-edge",
+            &[
+                ("settings.gradle.kts", SETTINGS),
+                ("lib/build.gradle.kts", JVM_LIB),
+                ("lib/src/main/kotlin/x/Repo.kt", REPO_API),
+                ("lib/src/main/kotlin/x/RepoImpl.kt", REPO_IMPL),
+                (
+                    "lib/src/main/kotlin/x/Graph.kt",
+                    "package x\n\ninterface Accessors {\n    val repo: Repo get() = RepoImpl()\n}\n\nclass Graph : Accessors {\n    val count: Int = 0\n}\n",
+                ),
+                (
+                    "lib/src/test/kotlin/x/RepoTest.kt",
+                    "package x\n\nimport kotlin.test.Test\n\nclass RepoTest {\n    private val graph = Graph()\n\n    @Test\n    fun t() {\n        graph.repo.announce()\n    }\n}\n",
+                ),
+                (
+                    "lib/src/test/kotlin/x/CountTest.kt",
+                    "package x\n\nimport kotlin.test.Test\n\nclass CountTest {\n    private val graph = Graph()\n\n    @Test\n    fun t() {\n        graph.count\n    }\n}\n",
+                ),
+            ],
+        );
+        f.write("lib/src/main/kotlin/x/RepoImpl.kt", REPO_IMPL_EDITED);
+        let mut ungated = Config::default();
+        ungated.container_gate.enabled = false;
+        assert_eq!(
+            picked(&f.select(&ungated)).get(":lib:test"),
+            Some(&["x.RepoTest".to_string()].into_iter().collect())
+        );
     }
 
     /// The gate is decided per container: a new class elsewhere in the diff leaves the edit's walk gated.
